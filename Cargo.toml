@@ -1,0 +1,22 @@
+[package]
+name = "tensorfold-monitor"
+version = "0.1.0"
+edition = "2021"
+description = "Decode-speed monitor for TensorFold (Prometheus scrape + host log tail)"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = "0.4"
+futures-util = "0.3"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+bytes = "1"
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+opt-level = 2
