@@ -114,7 +114,9 @@ const tone=(v,good,warn)=>v==null?'':v>=good?'mint':v>=warn?'amber':'red';
 
 function cards(s){
   const d=s.derived||{}, live=s.live||{};
-  const kv=Object.values(s.kv||{}), kvmax=kv.length?Math.max(...kv):null;
+  const parts=s.kv_parts||[];
+  const kvmax=parts.length?Math.max(...parts.map(p=>p.occupancy)):null;
+  const perRank=parts.map(p=>`rank ${p.part}: ${fmt(p.occupancy*100,1)}% (${(p.live_rows/1024).toFixed(0)}k live, ${(p.kept_rows/1024).toFixed(0)}k kept of ${(p.rows/1024).toFixed(0)}k rows)`).join('; ');
   const mem=(s.memory||{}).active, peak=(s.memory||{}).peak;
   const broken=s.pair&&(s.pair.broken||s.pair.stalled);
   const items=[
@@ -128,8 +130,8 @@ function cards(s){
      tip:'generation_tokens_total / decode_rounds_total: average tokens produced per speculative decode round'},
     {k:'accepted drafts',v:fmt(d.acceptance,3),c:tone(d.acceptance,.5,.3),
      tip:'mtp_accepted_total / mtp_drafted_total: share of speculative tokens the verification kept. Below 0.5 speculation barely pays off'},
-    {k:'KV cache · max',v:kvmax==null?'—':fmt(kvmax*100,1)+'<small>%</small>',c:kvmax==null?'plain':(kvmax>.9?'red':kvmax>.7?'amber':'mint'),
-     tip:'kv_cache_usage_ratio per pool: share of a stream\'s 458752-token window in use. Pool numbers are permuted between scrapes, so the max is taken'},
+    {k:'KV cache · max rank',v:kvmax==null?'—':fmt(kvmax*100,1)+'<small>%</small>',c:kvmax==null?'plain':(kvmax>.9?'red':kvmax>.7?'amber':'mint'),
+     tip:'KV occupancy per TP rank (part = rank), taken as max: '+perRank+'. Pool labels (kv_cache_usage_ratio{pool}) are permuted between scrapes, so rank parts are used instead'},
     {k:'GPU memory',v:fmt(mem/2**30,1)+'<small> GiB</small>',c:'plain',
      tip:'memory.active now, memory.peak since start or the last /health?reset_peak=1: '+fmt(peak/2**30,1)+' GiB'},
     {k:'rank pair',v:broken?'broken':'healthy',c:(broken?'red':'mint')+' word',
@@ -156,8 +158,9 @@ const CHARTS=[
   keys:[['ttft_p50','var(--cyan)','p50'],['ttft_p95','var(--red)','p95']]},
  {id:'load',title:'requests: running / waiting',tip:'requests in prefill or decode, and requests queued',
   keys:[['running','var(--cyan)','running'],['waiting','var(--amber)','waiting']]},
- {id:'kv',title:'KV cache per pool',tip:'share of each stream window in use; pool labels are permuted between scrapes',
-  keys:[['kv0','var(--mint)','pool 0'],['kv1','var(--amber)','pool 1'],['kv2','var(--violet)','pool 2'],['kv3','var(--red)','pool 3']]},
+ {id:'kv',title:'KV cache per rank (TP part)',dynamic:'kv',
+  tip:'(live rows + kept rows) / part rows for each TP rank: one part per rank, so this is the per-node view. TensorFold reports one device_memory_bytes for the whole engine, not per GPU',
+  keys:[]},
 ];
 
 function series(points,key,w,h,lo,hi){
@@ -173,13 +176,22 @@ function series(points,key,w,h,lo,hi){
     pts.push([x,y]);
     started=true;
   });
-  return path?{path,pts}:null;
+  if(!path) return null;
+  const area=path+`L${pts[pts.length-1][0].toFixed(1)},${h}L${pts[0][0].toFixed(1)},${h}Z`;
+  return {path,pts,area};
 }
 
 function render(points){
   hist=points;
   $('#charts').innerHTML=CHARTS.map(c=>{
     const q=points.map(p=>{const o={...p};Object.entries(p.kv||{}).forEach(([k,v])=>o['kv'+k]=v);return o;});
+    if(c.dynamic==='kv'){
+      const palette=['var(--mint)','var(--amber)','var(--violet)','var(--red)','var(--cyan)'];
+      const names=new Set();
+      q.forEach(p=>Object.keys(p.kv||{}).forEach(k=>{if(/^part\d+$/.test(k))names.add(k);}));
+      c={...c,keys:[...names].sort().map((k,i)=>['kv'+k,palette[i%palette.length],'rank '+k.slice(4)])};
+      if(!c.keys.length) c.keys=[['kvpart0','var(--mint)','rank 0']];
+    }
     const vals=[];
     q.forEach(p=>c.keys.forEach(([k])=>{const v=p[k];if(v!=null&&isFinite(v))vals.push(v);}));
     let lo=0,hi=1;
@@ -196,8 +208,7 @@ function render(points){
       defs.push(`<linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1">
         <stop offset="0" stop-color="${col}" stop-opacity=".30"/>
         <stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient>`);
-      const area=`${s.path}L${w},${h}L0,${h}Z`;
-      bodies.push(`<path d="${area}" fill="url(#${gid})"/>`);
+      bodies.push(`<path d="${s.area}" fill="url(#${gid})"/>`);
       bodies.push(`<path d="${s.path}" fill="none" stroke="${col}" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>`);
       if(s.pts.length<=40){
         bodies.push(s.pts.map(([x,y])=>`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6" fill="var(--amber)" stroke="var(--bg)" stroke-width="1"/>`).join(''));

@@ -43,6 +43,17 @@ pub struct Live {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+pub struct PartStat {
+    pub part: String,
+    pub live_rows: f64,
+    pub kept_rows: f64,
+    pub free_rows: f64,
+    pub rows: f64,
+    pub occupancy: f64,
+    pub live_streams: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Memory {
     pub active: Option<i64>,
     pub peak: Option<i64>,
@@ -77,6 +88,7 @@ pub struct Snapshot {
     pub waiting: Option<f64>,
     pub gen_running: Option<f64>,
     pub kv: BTreeMap<String, f64>,
+    pub kv_parts: Vec<PartStat>,
     pub kv_shard: BTreeMap<String, BTreeMap<String, f64>>,
     pub memory: Memory,
     pub prompt_cache: serde_json::Value,
@@ -191,7 +203,13 @@ impl Monitor {
             );
         }
         let mut kv_shard: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
-        for name in ["kv_shard_part_live", "kv_shard_part_free", "kv_shard_part_rows"] {
+        for name in [
+            "kv_shard_part_live",
+            "kv_shard_part_free",
+            "kv_shard_part_rows",
+            "kv_shard_part_live_rows",
+            "kv_shard_part_kept_rows",
+        ] {
             let key = name.trim_start_matches("kv_shard_").to_string();
             let mut m = BTreeMap::new();
             for s in prom::labeled(&metrics, &format!("tensorfold:{name}")) {
@@ -202,6 +220,61 @@ impl Monitor {
             }
             kv_shard.insert(key, m);
         }
+
+        // One part per TP rank: this is the only per-node view TensorFold exposes.
+        let get = |group: &str, part: &str| {
+            kv_shard
+                .get(group)
+                .and_then(|m| m.get(part))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        // `kv_shard_part_rows` carries no labels: it is the per-part capacity,
+        // identical for every part (checked against status.json per_part sums).
+        let part_capacity = kv_shard
+            .get("part_rows")
+            .and_then(|m| m.values().next().copied())
+            .unwrap_or(0.0);
+        let part_labels: std::collections::BTreeSet<String> = [
+            "part_free",
+            "part_live",
+            "part_live_rows",
+            "part_kept_rows",
+        ]
+        .into_iter()
+        .filter_map(|group| kv_shard.get(group))
+        .flat_map(|m| m.keys().cloned())
+        .collect();
+        let mut kv_parts: Vec<PartStat> = part_labels
+            .into_iter()
+            .map(|part| {
+                let rows = part_capacity;
+                let live_rows = get("part_live_rows", &part);
+                let kept_rows = get("part_kept_rows", &part);
+                let free_rows = get("part_free", &part);
+                PartStat {
+                    live_rows,
+                    kept_rows,
+                    free_rows,
+                    rows,
+                    occupancy: if rows > 0.0 {
+                        (live_rows + kept_rows) / rows
+                    } else {
+                        0.0
+                    },
+                    live_streams: get("part_live", &part),
+                    part,
+                }
+            })
+            .collect();
+        kv_parts.sort_by(|a, b| a.part.cmp(&b.part));
+
+        // History keeps ranks only: pool labels permute between scrapes and
+        // `kv_shard_part_rows` is unlabeled, so both are useless as series keys.
+        let kv_hist: BTreeMap<String, f64> = kv_parts
+            .iter()
+            .map(|p| (format!("part{}", p.part), p.occupancy))
+            .collect();
 
         let counters = Counters {
             gen: prom::metric(&metrics, "tensorfold:generation_tokens_total").unwrap_or(0.0),
@@ -263,7 +336,7 @@ impl Monitor {
             tok_round: derived.tok_round,
             acceptance: derived.acceptance,
             tpot_mean: derived.tpot_mean,
-            kv_json: serde_json::to_string(&kv).unwrap_or_else(|_| "{}".into()),
+            kv_json: serde_json::to_string(&kv_hist).unwrap_or_else(|_| "{}".into()),
             mem_active: num(&memory_json, "active").map(|v| v as i64),
             mem_peak: num(&memory_json, "peak").map(|v| v as i64),
             pair_broken: pair_broken as i64,
@@ -295,6 +368,7 @@ impl Monitor {
             waiting,
             gen_running: prom::metric(&metrics, "tensorfold:generation_tokens_running"),
             kv,
+            kv_parts,
             kv_shard,
             memory: Memory {
                 active: num(&memory_json, "active").map(|v| v as i64),

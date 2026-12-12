@@ -20,12 +20,12 @@ The interface is English; every card and chart explains itself on hover.
 | `running / waiting` | `requests_running`, `requests_waiting` |
 | `tokens / round` | Δ`generation_tokens_total` / Δ`decode_rounds_total` |
 | `accepted drafts` | Δ`mtp_accepted_total` / Δ`mtp_drafted_total` |
-| `KV cache · max` | max of `kv_cache_usage_ratio{pool=…}` |
+| `KV cache · max rank` | max per-TP-rank occupancy: (live rows + kept rows) / part rows |
 | `GPU memory` | `memory.active`, `memory.peak` |
 | `rank pair` | `pair_broken`, `pair_stalled` |
 
 Charts: decode rate, rounds/s and tokens/round, accepted drafts, TTFT p50/p95
-(histogram interpolation), running/waiting, KV per pool. Range switch 5 min / 1 h.
+(histogram interpolation), running/waiting, KV per TP rank. Range switch 5 min / 1 h.
 The table lists finished requests with per-request tok/s, rounds, acceptance and
 finish reason, parsed from `docker logs -t`.
 
