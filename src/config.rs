@@ -10,9 +10,6 @@ fn default_poll() -> f64 {
 fn default_window() -> f64 {
     10.0
 }
-fn default_ssh() -> String {
-    "g@192.168.1.213".to_string()
-}
 fn default_container() -> String {
     "dsv41-1017-exl3-tf".to_string()
 }
@@ -41,7 +38,8 @@ pub struct Config {
     pub tf_url: String,
     pub poll_period_s: f64,
     pub window_s: f64,
-    pub ssh_host: String,
+    /// `None` (or an empty string) means no log tail: HTTP-only mode.
+    pub ssh_host: Option<String>,
     pub container: String,
     pub log_tail: bool,
     pub bind: String,
@@ -57,7 +55,7 @@ impl Default for Config {
             tf_url: default_tf_url(),
             poll_period_s: default_poll(),
             window_s: default_window(),
-            ssh_host: default_ssh(),
+            ssh_host: None,
             container: default_container(),
             log_tail: default_true(),
             bind: default_bind(),
@@ -80,6 +78,9 @@ impl Config {
         }
         if cfg.window_s < cfg.poll_period_s {
             cfg.window_s = cfg.poll_period_s;
+        }
+        if cfg.ssh_host.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            cfg.ssh_host = None;
         }
         Ok(cfg)
     }

@@ -72,6 +72,7 @@ pub struct FinishedRequest {
 pub struct HistoryPoint {
     pub ts: f64,
     pub live_decode: Option<f64>,
+    pub live_prefill: Option<f64>,
     pub win_tps: Option<f64>,
     pub rounds_s: Option<f64>,
     pub tok_round: Option<f64>,
@@ -139,7 +140,7 @@ impl Store {
         let bucket = step.max(seconds / 1500.0);
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT ts,live_decode,win_tps,rounds_s,tok_round,acceptance,tpot_mean,\
+            "SELECT ts,live_decode,live_prefill,win_tps,rounds_s,tok_round,acceptance,tpot_mean,\
              ttft_p50,ttft_p95,running,waiting,kv_json,mem_active \
              FROM samples WHERE ts >= ? ORDER BY ts",
         )?;
@@ -156,8 +157,9 @@ impl Store {
                 row.get::<_, Option<f64>>(8)?,
                 row.get::<_, Option<f64>>(9)?,
                 row.get::<_, Option<f64>>(10)?,
-                row.get::<_, Option<String>>(11)?,
-                row.get::<_, Option<f64>>(12)?,
+                row.get::<_, Option<f64>>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, Option<f64>>(13)?,
             ))
         })?;
 
@@ -166,6 +168,7 @@ impl Store {
             bucket: i64,
             count: usize,
             live: f64,
+            prefill: f64,
             win: f64,
             rounds: f64,
             tok_round: f64,
@@ -184,6 +187,7 @@ impl Store {
             let (
                 ts,
                 live,
+                prefill,
                 win,
                 rounds,
                 tok_round,
@@ -205,6 +209,7 @@ impl Store {
                     bucket: b,
                     count: 0,
                     live: 0.0,
+                    prefill: 0.0,
                     win: 0.0,
                     rounds: 0.0,
                     tok_round: 0.0,
@@ -228,6 +233,7 @@ impl Store {
                 };
             }
             add!(live, live);
+            add!(prefill, prefill);
             add!(win, win);
             add!(rounds, rounds);
             add!(tok_round, tok_round);
@@ -260,6 +266,7 @@ impl Store {
                 HistoryPoint {
                     ts: a.bucket as f64 * bucket,
                     live_decode: Some(a.live / n),
+                    live_prefill: Some(a.prefill / n),
                     win_tps: Some(a.win / n),
                     rounds_s: Some(a.rounds / n),
                     tok_round: Some(a.tok_round / n),

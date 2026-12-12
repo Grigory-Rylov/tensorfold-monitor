@@ -46,7 +46,7 @@ header .model{color:var(--muted);font-size:12px;letter-spacing:.04em}
 .chip.bad{color:var(--red);border-color:rgba(255,93,108,.45);background:rgba(255,93,108,.08)}
 main{padding:22px 28px 40px;display:grid;gap:16px}
 
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
 .card{
   background:var(--panel);border:1px solid var(--line);border-radius:14px;
   padding:14px 16px 15px;backdrop-filter:blur(6px);
@@ -102,7 +102,7 @@ td.mint{color:var(--mint)}td.amber{color:var(--amber)}td.red{color:var(--red)}
 <main>
   <div class="cards" id="cards"></div>
   <div class="charts" id="charts"></div>
-  <div class="panel"><h3>Recent requests (from the host log)</h3>
+  <div class="panel"><h3 id="reqtitle">Recent requests (from the host log)</h3>
     <table><thead><tr><th title="time the request finished">time</th><th>id</th><th title="completion tokens">tokens</th><th title="decode rounds">rounds</th><th title="accepted / drafted speculative tokens">accept</th><th title="prompt cache line to done line">duration</th><th title="tokens / duration">tok/s</th><th title="stop, length, client-left">finish</th></tr></thead>
     <tbody id="reqs"></tbody></table></div>
 </main>
@@ -126,6 +126,8 @@ function cards(s){
      tip:'generated tokens over the last 10 s divided by 10 s. TensorFold counts tokens only for finished requests, so this jumps when requests complete'},
     {k:'running / waiting',v:`${fmt(s.running,0)}<small> / ${fmt(s.waiting,0)}</small>`,c:(s.waiting>0?'amber':'mint'),
      tip:'requests_running: requests in prefill or decode; requests_waiting: queued for a free lane (batch = 4)'},
+    {k:'prefill · 10 s peak',v:fmt(d.prefill_peak,0)+'<small> tok/s</small>',c:'plain',
+     tip:'peak of live.prefill_tokens_per_second over the last 10 s; last prefill '+fmt(d.prefill_last_s,0)+' s ago. The gauge is non-zero only while a prompt pass runs, so a single scrape mostly reads 0'},
     {k:'tokens / round',v:fmt(d.tok_round,2),c:'mint',
      tip:'generation_tokens_total / decode_rounds_total: average tokens produced per speculative decode round'},
     {k:'accepted drafts',v:fmt(d.acceptance,3),c:tone(d.acceptance,.5,.3),
@@ -143,13 +145,16 @@ function cards(s){
   const chip=$('#conn');
   if(s.error){chip.className='chip bad';chip.textContent='scrape error';}
   else if(!s.log){chip.className='chip';chip.textContent='—';}
+  else if(s.log.error==='disabled'){chip.className='chip';chip.textContent='http only';chip.title='log tail is off: cards and charts come from HTTP, the requests table shows what was collected earlier';}
   else if(s.log.connected){chip.className='chip ok';chip.textContent='log: ssh ok';}
   else{chip.className='chip warn';chip.textContent='log: down';}
 }
 
 const CHARTS=[
- {id:'decode',title:'decode rate, tok/s',tip:'live gauge versus counter delta over the window',
+ {id:'decode',title:'decode rate, tok/s',tip:'live.decode_tokens_per_second (now) versus counter delta over the window (10 s)',
   keys:[['live_decode','var(--cyan)','now'],['win_tps','var(--mint)','10 s']]},
+ {id:'prefill',title:'prefill rate, tok/s',tip:'live.prefill_tokens_per_second: prompt-pass throughput. It is a burst gauge — non-zero only while a prompt pass runs — so 0 means no prefill in that second, not a stalled server',
+  keys:[['live_prefill','var(--amber)','prefill']]},
  {id:'rounds',title:'rounds/s · tokens per round',tip:'decode rounds per second and tokens produced per round',
   keys:[['rounds_s','var(--amber)','rounds/s'],['tok_round','var(--violet)','tokens/round']]},
  {id:'accept',title:'accepted drafts',tip:'share of drafted speculative tokens kept by verification',
@@ -243,7 +248,9 @@ async function loadRequests(){
       <td class="${tone(tps,40,20)}">${fmt(tps)}</td>
       <td class="${q.interrupted?'amber':''}">${q.finish}</td></tr>`;
   });
-  $('#reqs').innerHTML=rows.length?rows.join(''):'<tr><td colspan="8" class="empty">no finished requests in the log yet</td></tr>';
+  const off=snap&&snap.log&&snap.log.error==='disabled';
+  $('#reqtitle').textContent=off?'Recent requests (stored; log tail is off)':'Recent requests (from the host log)';
+  $('#reqs').innerHTML=rows.length?rows.join(''):'<tr><td colspan="8" class="empty">no finished requests stored yet</td></tr>';
 }
 
 function connect(){

@@ -2,7 +2,8 @@
 #
 # tf_url        — base URL of the TensorFold server (HTTP API + Prometheus metrics)
 # poll_period_s — scrape period in seconds (also the SSE push period)
-# ssh_host      — host to read the container log from; set log_tail: false to skip
+# ssh_host      — optional: host to read the container log from, for per-request tok/s.
+#                 Omit it (or set log_tail: false) to run HTTP-only
 # container     — docker container name on that host
 # window_s      — sliding window for counter-derived rates
 # db_path       — SQLite file for samples and finished requests
@@ -11,9 +12,9 @@ tf_url: http://192.168.1.213:8888
 poll_period_s: 1.0
 window_s: 10.0
 
-ssh_host: g@192.168.1.213
+# ssh_host: user@host     # omit or leave empty for HTTP-only mode (no per-request table)
 container: dsv41-1017-exl3-tf
-log_tail: true
+log_tail: false
 
 bind: 0.0.0.0
 port: 8899

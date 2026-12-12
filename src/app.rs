@@ -28,6 +28,9 @@ pub struct Counters {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Derived {
     pub win_tps: Option<f64>,
+    pub prefill_peak: Option<f64>,
+    /// Seconds since the prefill gauge last read non-zero (None if never seen).
+    pub prefill_last_s: Option<f64>,
     pub rounds_s: Option<f64>,
     pub tok_round: Option<f64>,
     pub acceptance: Option<f64>,
@@ -148,6 +151,8 @@ pub struct Monitor {
     pub store: Arc<Store>,
     pub latest: Mutex<Snapshot>,
     pub window: Mutex<VecDeque<(f64, Counters)>>,
+    pub prefill_window: Mutex<VecDeque<(f64, f64)>>,
+    pub prefill_last: Mutex<Option<f64>>,
     pub recent: Mutex<VecDeque<FinishedRequestOut>>,
     pub log_state: Mutex<LogState>,
 }
@@ -159,6 +164,8 @@ impl Monitor {
             store,
             latest: Mutex::new(Snapshot::default()),
             window: Mutex::new(VecDeque::new()),
+            prefill_window: Mutex::new(VecDeque::new()),
+            prefill_last: Mutex::new(None),
             recent: Mutex::new(VecDeque::new()),
             log_state: Mutex::new(LogState::default()),
         })
@@ -298,6 +305,27 @@ impl Monitor {
         let ttft_p50 = prom::hist_percentile(buckets.clone(), 0.50);
         let ttft_p95 = prom::hist_percentile(buckets, 0.95);
 
+        // `live.prefill_tokens_per_second` is a burst gauge: it is non-zero only
+        // while a prompt pass runs, so it reads 0 most of the time. Keep the peak
+        // over the window so the dashboard can show sustained prefill activity.
+        let prefill_now = num(&live_json, "prefill_tokens_per_second").unwrap_or(0.0);
+        let prefill_peak = {
+            let mut pw = self.prefill_window.lock().unwrap();
+            pw.push_back((ts, prefill_now));
+            while pw.front().map(|(t, _)| *t < ts - self.cfg.window_s).unwrap_or(false) {
+                pw.pop_front();
+            }
+            pw.iter().map(|(_, v)| *v).fold(0.0_f64, f64::max)
+        };
+        if prefill_now > 0.0 {
+            *self.prefill_last.lock().unwrap() = Some(ts);
+        }
+        let prefill_last_s = self
+            .prefill_last
+            .lock()
+            .unwrap()
+            .map(|t| (ts - t).max(0.0));
+
         let derived = {
             let mut window = self.window.lock().unwrap();
             window.push_back((ts, counters));
@@ -309,7 +337,10 @@ impl Monitor {
                     _ => break,
                 }
             }
-            derive(&window, ts, self.cfg.window_s)
+            let mut d = derive(&window, ts, self.cfg.window_s);
+            d.prefill_peak = Some(prefill_peak);
+            d.prefill_last_s = prefill_last_s;
+            d
         };
 
         let running = prom::metric(&metrics, "tensorfold:requests_running");
@@ -442,8 +473,10 @@ impl Monitor {
     // --------------------------------------------------------------- log tail
 
     pub fn spawn_tailer(self: Arc<Self>) {
-        if !self.cfg.log_tail {
-            self.log_state.lock().unwrap().error = Some("disabled".into());
+        if !self.cfg.log_tail || self.cfg.ssh_host.is_none() {
+            let mut st = self.log_state.lock().unwrap();
+            st.connected = false;
+            st.error = Some("disabled".into());
             return;
         }
         tokio::task::spawn_blocking(move || self.tailer_blocking());
@@ -464,7 +497,7 @@ impl Monitor {
                 "ServerAliveInterval=15".into(),
                 "-o".into(),
                 "ServerAliveCountMax=3".into(),
-                self.cfg.ssh_host.clone(),
+                self.cfg.ssh_host.clone().unwrap_or_default(),
                 "docker".into(),
                 "logs".into(),
                 "-f".into(),
@@ -667,6 +700,8 @@ fn derive(window: &VecDeque<(f64, Counters)>, ts: f64, window_s: f64) -> Derived
     let d_tpot_count = now.tpot_count - prev.tpot_count;
     Derived {
         win_tps: (d_gen >= 0.0).then(|| d_gen / dt),
+        prefill_peak: None,
+        prefill_last_s: None,
         rounds_s: (d_rounds >= 0.0).then(|| d_rounds / dt),
         tok_round: (d_rounds > 0.0).then(|| d_gen / d_rounds),
         acceptance: (d_drafted > 0.0).then(|| d_accepted / d_drafted),
