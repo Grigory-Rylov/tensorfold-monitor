@@ -8,6 +8,8 @@ HTTP.
 
 English version: [README.md](README.md).
 
+![дашборд](mon-screen.jpg)
+
 ## Что показывает
 
 | Поле в интерфейсе | Что это |

@@ -8,6 +8,8 @@ HTTP, nothing else.
 
 Русская версия: [README-RUS.md](README-RUS.md).
 
+![dashboard](mon-screen.jpg)
+
 ## What it shows
 
 | Card / chart | Source |
