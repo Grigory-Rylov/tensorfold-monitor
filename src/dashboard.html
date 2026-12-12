@@ -64,7 +64,6 @@ main{padding:22px 28px 40px;display:grid;gap:16px}
 .card .v.plain{color:var(--fg);text-shadow:none;font-size:30px}
 .card .v.word{font-size:22px;letter-spacing:.02em}
 .card .v small{font-size:13px;color:var(--muted);text-shadow:none;letter-spacing:.02em}
-.card .sub{margin-top:6px;color:var(--muted);font-size:10.5px;line-height:1.35}
 
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));gap:12px}
 .chart{
@@ -96,15 +95,15 @@ td.mint{color:var(--mint)}td.amber{color:var(--amber)}td.red{color:var(--red)}
   <h1>tensorfold monitor</h1>
   <span class="model" id="model">—</span>
   <div class="controls">
-    <button data-win="300">5 мин</button><button data-win="3600" class="on">1 ч</button>
+    <button data-win="300">5 min</button><button data-win="3600" class="on">1 h</button>
     <span class="chip" id="conn">—</span>
   </div>
 </header>
 <main>
   <div class="cards" id="cards"></div>
   <div class="charts" id="charts"></div>
-  <div class="panel"><h3>Последние запросы (из лога хоста)</h3>
-    <table><thead><tr><th>время</th><th>id</th><th>токены</th><th>раунды</th><th>принято</th><th>длит.</th><th>tok/s</th><th>финиш</th></tr></thead>
+  <div class="panel"><h3>Recent requests (from the host log)</h3>
+    <table><thead><tr><th title="time the request finished">time</th><th>id</th><th title="completion tokens">tokens</th><th title="decode rounds">rounds</th><th title="accepted / drafted speculative tokens">accept</th><th title="prompt cache line to done line">duration</th><th title="tokens / duration">tok/s</th><th title="stop, length, client-left">finish</th></tr></thead>
     <tbody id="reqs"></tbody></table></div>
 </main>
 <script>
@@ -119,25 +118,25 @@ function cards(s){
   const mem=(s.memory||{}).active, peak=(s.memory||{}).peak;
   const broken=s.pair&&(s.pair.broken||s.pair.stalled);
   const items=[
-    {k:'decode · сейчас',v:fmt(live.decode_tps),c:'',sub:'сервер сам считает по активным запросам',
-     tip:'live.decode_tokens_per_second из GET /: скорость декода прямо сейчас по всем незавершённым запросам'},
-    {k:'decode · за 10 с',v:fmt(d.win_tps),c:tone(d.win_tps,40,15),sub:'средняя по уже завершённым',
-     tip:'Сгенерированные токены за последние 10 с, делённые на 10 с. TensorFold учитывает токены только завершённых запросов, поэтому значение растёт рывками'},
-    {k:'в работе / в очереди',v:`${fmt(s.running,0)}<small> / ${fmt(s.waiting,0)}</small>`,c:(s.waiting>0?'amber':'mint'),sub:'сколько запросов декодируется и ждёт',
-     tip:'requests_running — запросы в prefill или декоде; requests_waiting — стоят в очереди за свободным слотом (batch = 4)'},
-    {k:'токенов за раунд',v:fmt(d.tok_round,2),c:'mint',sub:'один шаг декода отдаёт столько токенов',
-     tip:'generation_tokens_total / decode_rounds_total: среднее число токенов, которое выходит за один раунд спекулятивного декода'},
-    {k:'принято черновых',v:fmt(d.acceptance,3),c:tone(d.acceptance,.5,.3),sub:'какую долю черновых токенов модель оставила',
-     tip:'mtp_accepted_total / mtp_drafted_total: доля спекулятивных токенов, принятых проверкой. Ниже 0.5 — спекуляция почти не экономит время'},
-    {k:'KV-кэш, максимум',v:kvmax==null?'—':fmt(kvmax*100,1)+'<small>%</small>',c:kvmax==null?'plain':(kvmax>.9?'red':kvmax>.7?'amber':'mint'),sub:'самый заполненный пул',
-     tip:'kv_cache_usage_ratio по пулам: доля окна 458752 токенов, занятая стримом. Номера пулов между скрейпами переставляются, поэтому берём максимум'},
-    {k:'память GPU',v:fmt(mem/2**30,1)+'<small> GiB</small>',c:'plain',sub:'сейчас; пик '+fmt(peak/2**30,1)+' GiB',
-     tip:'memory.active и memory.peak из GET /: сколько памяти держит движок сейчас и максимум с последнего сброса'},
-    {k:'пара рангов',v:broken?'broken':'healthy',c:(broken?'red':'mint')+' word',sub:broken?'ранги рассинхронизированы':'оба ранга отвечают',
-     tip:'pair_broken / pair_stalled: здоровье связки двух рангов TP2'},
+    {k:'decode · now',v:fmt(live.decode_tps),c:'',
+     tip:'live.decode_tokens_per_second from GET /: decode rate right now across all unfinished requests, as the server computes it'},
+    {k:'decode · 10 s',v:fmt(d.win_tps),c:tone(d.win_tps,40,15),
+     tip:'generated tokens over the last 10 s divided by 10 s. TensorFold counts tokens only for finished requests, so this jumps when requests complete'},
+    {k:'running / waiting',v:`${fmt(s.running,0)}<small> / ${fmt(s.waiting,0)}</small>`,c:(s.waiting>0?'amber':'mint'),
+     tip:'requests_running: requests in prefill or decode; requests_waiting: queued for a free lane (batch = 4)'},
+    {k:'tokens / round',v:fmt(d.tok_round,2),c:'mint',
+     tip:'generation_tokens_total / decode_rounds_total: average tokens produced per speculative decode round'},
+    {k:'accepted drafts',v:fmt(d.acceptance,3),c:tone(d.acceptance,.5,.3),
+     tip:'mtp_accepted_total / mtp_drafted_total: share of speculative tokens the verification kept. Below 0.5 speculation barely pays off'},
+    {k:'KV cache · max',v:kvmax==null?'—':fmt(kvmax*100,1)+'<small>%</small>',c:kvmax==null?'plain':(kvmax>.9?'red':kvmax>.7?'amber':'mint'),
+     tip:'kv_cache_usage_ratio per pool: share of a stream\'s 458752-token window in use. Pool numbers are permuted between scrapes, so the max is taken'},
+    {k:'GPU memory',v:fmt(mem/2**30,1)+'<small> GiB</small>',c:'plain',
+     tip:'memory.active now, memory.peak since start or the last /health?reset_peak=1: '+fmt(peak/2**30,1)+' GiB'},
+    {k:'rank pair',v:broken?'broken':'healthy',c:(broken?'red':'mint')+' word',
+     tip:'pair_broken / pair_stalled: health of the TP2 rank pair'},
   ];
   $('#cards').innerHTML=items.map(i=>`<div class="card" title="${i.tip||''}"><div class="k">${i.k}</div>
-    <div class="v ${i.c}">${i.v}</div><div class="sub">${i.sub}</div></div>`).join('');
+    <div class="v ${i.c}">${i.v}</div></div>`).join('');
   $('#model').textContent=s.model||'—';
   const chip=$('#conn');
   if(s.error){chip.className='chip bad';chip.textContent='scrape error';}
@@ -147,12 +146,18 @@ function cards(s){
 }
 
 const CHARTS=[
- {id:'decode',title:'скорость декода, tok/s',keys:[['live_decode','var(--cyan)','сейчас'],['win_tps','var(--mint)','за 10 с']]},
- {id:'rounds',title:'раунды/с · токенов за раунд',keys:[['rounds_s','var(--amber)','раундов/с'],['tok_round','var(--violet)','токенов за раунд']]},
- {id:'accept',title:'доля принятых черновых токенов',keys:[['acceptance','var(--mint)','принято']]},
- {id:'ttft',title:'TTFT, секунды',keys:[['ttft_p50','var(--cyan)','p50'],['ttft_p95','var(--red)','p95']]},
- {id:'load',title:'запросы: в работе / в очереди',keys:[['running','var(--cyan)','в работе'],['waiting','var(--amber)','в очереди']]},
- {id:'kv',title:'заполнение KV-кэша по пулам',keys:[['kv0','var(--mint)','пул 0'],['kv1','var(--amber)','пул 1'],['kv2','var(--violet)','пул 2'],['kv3','var(--red)','пул 3']]},
+ {id:'decode',title:'decode rate, tok/s',tip:'live gauge versus counter delta over the window',
+  keys:[['live_decode','var(--cyan)','now'],['win_tps','var(--mint)','10 s']]},
+ {id:'rounds',title:'rounds/s · tokens per round',tip:'decode rounds per second and tokens produced per round',
+  keys:[['rounds_s','var(--amber)','rounds/s'],['tok_round','var(--violet)','tokens/round']]},
+ {id:'accept',title:'accepted drafts',tip:'share of drafted speculative tokens kept by verification',
+  keys:[['acceptance','var(--mint)','accept']]},
+ {id:'ttft',title:'TTFT, seconds',tip:'time to first token, interpolated from histogram buckets',
+  keys:[['ttft_p50','var(--cyan)','p50'],['ttft_p95','var(--red)','p95']]},
+ {id:'load',title:'requests: running / waiting',tip:'requests in prefill or decode, and requests queued',
+  keys:[['running','var(--cyan)','running'],['waiting','var(--amber)','waiting']]},
+ {id:'kv',title:'KV cache per pool',tip:'share of each stream window in use; pool labels are permuted between scrapes',
+  keys:[['kv0','var(--mint)','pool 0'],['kv1','var(--amber)','pool 1'],['kv2','var(--violet)','pool 2'],['kv3','var(--red)','pool 3']]},
 ];
 
 function series(points,key,w,h,lo,hi){
@@ -199,7 +204,7 @@ function render(points){
       }
     });
     const legend=c.keys.map(([k,col,label])=>`<span><i class="dot" style="background:${col}"></i>${label||k}</span>`).join('');
-    return `<div class="chart"><div class="head"><h3>${c.title}</h3><span class="peak">${fmt(hi,2)}</span></div>
+    return `<div class="chart"><div class="head" title="${c.tip||''}"><h3>${c.title}</h3><span class="peak">${fmt(hi,2)}</span></div>
       <svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><defs>${defs.join('')}</defs>${grid}${bodies.join('')}</svg>
       <div class="legend">${legend}</div></div>`;
   }).join('');
@@ -218,7 +223,7 @@ async function loadRequests(){
     const acc=q.drafted?q.accepted/q.drafted:null;
     const tps=q.tok_s;
     return `<tr>
-      <td>${new Date(q.ts*1000).toLocaleTimeString('ru-RU')}</td>
+      <td>${new Date(q.ts*1000).toLocaleTimeString('en-GB',{hour12:false})}</td>
       <td class="id">${q.id.slice(9,17)}</td>
       <td>${q.tokens}</td>
       <td>${q.rounds??'—'}</td>
@@ -227,7 +232,7 @@ async function loadRequests(){
       <td class="${tone(tps,40,20)}">${fmt(tps)}</td>
       <td class="${q.interrupted?'amber':''}">${q.finish}</td></tr>`;
   });
-  $('#reqs').innerHTML=rows.length?rows.join(''):'<tr><td colspan="8" class="empty">пока нет завершённых запросов в логе</td></tr>';
+  $('#reqs').innerHTML=rows.length?rows.join(''):'<tr><td colspan="8" class="empty">no finished requests in the log yet</td></tr>';
 }
 
 function connect(){
