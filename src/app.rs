@@ -1,9 +1,9 @@
 use crate::config::Config;
-use crate::db::{FinishedRequest, SampleRow, Store};
+use crate::db::{SampleRow, Store};
 use crate::prom::{self, PromMetrics};
 use anyhow::Result;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +32,6 @@ pub struct Derived {
     /// Seconds since the prefill gauge last read non-zero (None if never seen).
     pub prefill_last_s: Option<f64>,
     pub rounds_s: Option<f64>,
-    pub tok_round: Option<f64>,
     pub acceptance: Option<f64>,
     pub tpot_mean: Option<f64>,
 }
@@ -72,13 +71,6 @@ pub struct Pair {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct LogState {
-    pub connected: bool,
-    pub last_line: Option<String>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
     pub ts: f64,
     pub model: Option<String>,
@@ -99,8 +91,6 @@ pub struct Snapshot {
     pub counters: CountersOut,
     pub preemptions: Option<f64>,
     pub disconnections: Option<f64>,
-    pub log: LogState,
-    pub requests: Vec<FinishedRequestOut>,
     pub error: Option<String>,
 }
 
@@ -115,37 +105,6 @@ pub struct CountersOut {
     pub tpot_count: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct FinishedRequestOut {
-    pub ts: f64,
-    pub id: String,
-    pub tokens: i64,
-    pub rounds: Option<i64>,
-    pub accepted: Option<i64>,
-    pub drafted: Option<i64>,
-    pub dur: Option<f64>,
-    pub tok_s: Option<f64>,
-    pub finish: String,
-    pub interrupted: bool,
-}
-
-impl From<&FinishedRequest> for FinishedRequestOut {
-    fn from(q: &FinishedRequest) -> Self {
-        FinishedRequestOut {
-            ts: q.ts,
-            id: q.id.clone(),
-            tokens: q.tokens,
-            rounds: q.rounds,
-            accepted: q.accepted,
-            drafted: q.drafted,
-            dur: q.dur,
-            tok_s: q.tok_s,
-            finish: q.finish.clone(),
-            interrupted: q.interrupted,
-        }
-    }
-}
-
 pub struct Monitor {
     pub cfg: Config,
     pub store: Arc<Store>,
@@ -153,8 +112,6 @@ pub struct Monitor {
     pub window: Mutex<VecDeque<(f64, Counters)>>,
     pub prefill_window: Mutex<VecDeque<(f64, f64)>>,
     pub prefill_last: Mutex<Option<f64>>,
-    pub recent: Mutex<VecDeque<FinishedRequestOut>>,
-    pub log_state: Mutex<LogState>,
 }
 
 impl Monitor {
@@ -166,16 +123,11 @@ impl Monitor {
             window: Mutex::new(VecDeque::new()),
             prefill_window: Mutex::new(VecDeque::new()),
             prefill_last: Mutex::new(None),
-            recent: Mutex::new(VecDeque::new()),
-            log_state: Mutex::new(LogState::default()),
         })
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let mut snap = self.latest.lock().unwrap().clone();
-        snap.log = self.log_state.lock().unwrap().clone();
-        snap.requests = self.recent.lock().unwrap().iter().cloned().collect();
-        snap
+        self.latest.lock().unwrap().clone()
     }
 
     // ---------------------------------------------------------------- scrape
@@ -242,7 +194,7 @@ impl Monitor {
             .get("part_rows")
             .and_then(|m| m.values().next().copied())
             .unwrap_or(0.0);
-        let part_labels: std::collections::BTreeSet<String> = [
+        let part_labels: BTreeSet<String> = [
             "part_free",
             "part_live",
             "part_live_rows",
@@ -255,17 +207,15 @@ impl Monitor {
         let mut kv_parts: Vec<PartStat> = part_labels
             .into_iter()
             .map(|part| {
-                let rows = part_capacity;
                 let live_rows = get("part_live_rows", &part);
                 let kept_rows = get("part_kept_rows", &part);
-                let free_rows = get("part_free", &part);
                 PartStat {
                     live_rows,
                     kept_rows,
-                    free_rows,
-                    rows,
-                    occupancy: if rows > 0.0 {
-                        (live_rows + kept_rows) / rows
+                    free_rows: get("part_free", &part),
+                    rows: part_capacity,
+                    occupancy: if part_capacity > 0.0 {
+                        (live_rows + kept_rows) / part_capacity
                     } else {
                         0.0
                     },
@@ -275,13 +225,6 @@ impl Monitor {
             })
             .collect();
         kv_parts.sort_by(|a, b| a.part.cmp(&b.part));
-
-        // History keeps ranks only: pool labels permute between scrapes and
-        // `kv_shard_part_rows` is unlabeled, so both are useless as series keys.
-        let kv_hist: BTreeMap<String, f64> = kv_parts
-            .iter()
-            .map(|p| (format!("part{}", p.part), p.occupancy))
-            .collect();
 
         let counters = Counters {
             gen: prom::metric(&metrics, "tensorfold:generation_tokens_total").unwrap_or(0.0),
@@ -312,7 +255,11 @@ impl Monitor {
         let prefill_peak = {
             let mut pw = self.prefill_window.lock().unwrap();
             pw.push_back((ts, prefill_now));
-            while pw.front().map(|(t, _)| *t < ts - self.cfg.window_s).unwrap_or(false) {
+            while pw
+                .front()
+                .map(|(t, _)| *t < ts - self.cfg.window_s)
+                .unwrap_or(false)
+            {
                 pw.pop_front();
             }
             pw.iter().map(|(_, v)| *v).fold(0.0_f64, f64::max)
@@ -320,11 +267,7 @@ impl Monitor {
         if prefill_now > 0.0 {
             *self.prefill_last.lock().unwrap() = Some(ts);
         }
-        let prefill_last_s = self
-            .prefill_last
-            .lock()
-            .unwrap()
-            .map(|t| (ts - t).max(0.0));
+        let prefill_last_s = self.prefill_last.lock().unwrap().map(|t| (ts - t).max(0.0));
 
         let derived = {
             let mut window = self.window.lock().unwrap();
@@ -364,10 +307,15 @@ impl Monitor {
             ttft_p95,
             win_tps: derived.win_tps,
             rounds_s: derived.rounds_s,
-            tok_round: derived.tok_round,
             acceptance: derived.acceptance,
             tpot_mean: derived.tpot_mean,
-            kv_json: serde_json::to_string(&kv_hist).unwrap_or_else(|_| "{}".into()),
+            kv_json: serde_json::to_string(
+                &kv_parts
+                    .iter()
+                    .map(|p| (format!("part{}", p.part), p.occupancy))
+                    .collect::<BTreeMap<String, f64>>(),
+            )
+            .unwrap_or_else(|_| "{}".into()),
             mem_active: num(&memory_json, "active").map(|v| v as i64),
             mem_peak: num(&memory_json, "peak").map(|v| v as i64),
             pair_broken: pair_broken as i64,
@@ -427,8 +375,6 @@ impl Monitor {
             },
             preemptions: prom::metric(&metrics, "tensorfold:preemptions_total"),
             disconnections: prom::metric(&metrics, "tensorfold:client_disconnections_total"),
-            log: LogState::default(),
-            requests: Vec::new(),
             error: None,
         };
         *self.latest.lock().unwrap() = snap;
@@ -461,213 +407,10 @@ impl Monitor {
         let mut ticker = tokio::time::interval(Duration::from_secs(3600));
         loop {
             ticker.tick().await;
-            if let Err(e) = self.store.prune(
-                self.cfg.samples_retention_days,
-                self.cfg.requests_retention_days,
-            ) {
+            if let Err(e) = self.store.prune(self.cfg.samples_retention_days) {
                 eprintln!("prune: {e}");
             }
         }
-    }
-
-    // --------------------------------------------------------------- log tail
-
-    pub fn spawn_tailer(self: Arc<Self>) {
-        if !self.cfg.log_tail || self.cfg.ssh_host.is_none() {
-            let mut st = self.log_state.lock().unwrap();
-            st.connected = false;
-            st.error = Some("disabled".into());
-            return;
-        }
-        tokio::task::spawn_blocking(move || self.tailer_blocking());
-    }
-
-    fn tailer_blocking(&self) {
-        let mut seen: HashMap<String, f64> = HashMap::new();
-        let mut pending: HashMap<i64, Vec<f64>> = HashMap::new();
-        let mut since = "1m".to_string();
-        loop {
-            let cmd = vec![
-                "ssh".to_string(),
-                "-o".into(),
-                "BatchMode=yes".into(),
-                "-o".into(),
-                "ConnectTimeout=8".into(),
-                "-o".into(),
-                "ServerAliveInterval=15".into(),
-                "-o".into(),
-                "ServerAliveCountMax=3".into(),
-                self.cfg.ssh_host.clone().unwrap_or_default(),
-                "docker".into(),
-                "logs".into(),
-                "-f".into(),
-                "--since".into(),
-                since.clone(),
-                "-t".into(),
-                self.cfg.container.clone(),
-            ];
-            match std::process::Command::new(&cmd[0])
-                .args(&cmd[1..])
-                .stdout(std::process::Stdio::piped())
-                // `info:` lines go to stderr, `done`/`ended` to stdout — merge both
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-            {
-                Ok(mut child) => {
-                    {
-                        let mut st = self.log_state.lock().unwrap();
-                        st.connected = true;
-                        st.error = None;
-                    }
-                    let stdout = child.stdout.take().unwrap();
-                    let stderr = child.stderr.take().unwrap();
-                    // interleave: read stdout on this thread, forward stderr lines too
-                    let (tx, rx) = std::sync::mpsc::channel::<String>();
-                    let tx2 = tx.clone();
-                    std::thread::spawn(move || {
-                        use std::io::BufRead;
-                        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-                            if tx.send(line).is_err() {
-                                break;
-                            }
-                        }
-                    });
-                    std::thread::spawn(move || {
-                        use std::io::BufRead;
-                        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
-                            if tx2.send(line).is_err() {
-                                break;
-                            }
-                        }
-                    });
-                    for line in rx {
-                        self.handle_log_line(&line, &mut seen, &mut pending);
-                    }
-                    let code = child.wait().ok().and_then(|s| s.code());
-                    let mut st = self.log_state.lock().unwrap();
-                    st.connected = false;
-                    st.error = Some(format!("ssh exited {}", code.unwrap_or(-1)));
-                }
-                Err(e) => {
-                    let mut st = self.log_state.lock().unwrap();
-                    st.connected = false;
-                    st.error = Some(e.to_string());
-                }
-            }
-            since = "2m".into();
-            std::thread::sleep(Duration::from_secs(5));
-        }
-    }
-
-    fn handle_log_line(
-        &self,
-        line: &str,
-        seen: &mut HashMap<String, f64>,
-        pending: &mut HashMap<i64, Vec<f64>>,
-    ) {
-        let Some((ts, rest)) = parse_log_ts(line) else {
-            return;
-        };
-        {
-            let mut st = self.log_state.lock().unwrap();
-            st.last_line = Some(format_epoch(ts));
-        }
-
-        if let Some(c) = cache_re().captures(rest) {
-            let prompt: i64 = c[1].parse().unwrap_or(-1);
-            let list = pending.entry(prompt).or_default();
-            list.push(ts);
-            if list.len() > 8 {
-                list.remove(0);
-            }
-            if pending.len() > 2000 {
-                let cutoff = ts - 900.0;
-                pending.retain(|_, v| v.last().map(|t| *t >= cutoff).unwrap_or(false));
-            }
-            return;
-        }
-
-        if let Some(c) = done_re().captures(rest) {
-            let rid = c[1].to_string();
-            if seen.contains_key(&rid) {
-                return;
-            }
-            remember(seen, &rid, ts);
-            let prompt: i64 = c[2].parse().unwrap_or(-1);
-            let tokens: i64 = c[4].parse().unwrap_or(0);
-            let finish = c[5].to_string();
-            let rounds: i64 = c[6].parse().unwrap_or(0);
-            let accepted: i64 = c[7].parse().unwrap_or(0);
-            let drafted: i64 = c[8].parse().unwrap_or(0);
-            let dur = pending.get_mut(&prompt).and_then(|starts| {
-                let best = starts
-                    .iter()
-                    .copied()
-                    .filter(|t| *t <= ts && ts - *t <= 900.0)
-                    .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |a| a.max(t))));
-                if let Some(t) = best {
-                    starts.retain(|x| (*x - t).abs() > f64::EPSILON);
-                    Some(ts - t)
-                } else {
-                    None
-                }
-            });
-            let req = FinishedRequest {
-                ts,
-                id: rid,
-                tokens,
-                rounds: Some(rounds),
-                accepted: Some(accepted),
-                drafted: Some(drafted),
-                dur,
-                tok_s: dur.filter(|d| *d > 0.0).map(|d| tokens as f64 / d),
-                finish,
-                interrupted: false,
-            };
-            self.store_finished(req);
-            return;
-        }
-
-        if let Some(c) = ended_re().captures(rest) {
-            let rid = c[1].to_string();
-            if seen.contains_key(&rid) {
-                return;
-            }
-            remember(seen, &rid, ts);
-            let dur: f64 = c[3].parse().unwrap_or(0.0);
-            let tokens: i64 = c[2].parse().unwrap_or(0);
-            let req = FinishedRequest {
-                ts,
-                id: rid,
-                tokens,
-                rounds: None,
-                accepted: None,
-                drafted: None,
-                dur: Some(dur),
-                tok_s: (dur > 0.0).then(|| tokens as f64 / dur),
-                finish: "client-left".into(),
-                interrupted: true,
-            };
-            self.store_finished(req);
-        }
-    }
-
-    fn store_finished(&self, req: FinishedRequest) {
-        let out = FinishedRequestOut::from(&req);
-        if let Err(e) = self.store.add_request(&req) {
-            eprintln!("db request: {e}");
-        }
-        let mut recent = self.recent.lock().unwrap();
-        recent.push_front(out);
-        recent.truncate(200);
-    }
-}
-
-fn remember(seen: &mut HashMap<String, f64>, key: &str, ts: f64) {
-    seen.insert(key.to_string(), ts);
-    if seen.len() > 5000 {
-        let cutoff = ts - 86400.0;
-        seen.retain(|_, v| *v >= cutoff);
     }
 }
 
@@ -703,56 +446,7 @@ fn derive(window: &VecDeque<(f64, Counters)>, ts: f64, window_s: f64) -> Derived
         prefill_peak: None,
         prefill_last_s: None,
         rounds_s: (d_rounds >= 0.0).then(|| d_rounds / dt),
-        tok_round: (d_rounds > 0.0).then(|| d_gen / d_rounds),
         acceptance: (d_drafted > 0.0).then(|| d_accepted / d_drafted),
         tpot_mean: (d_tpot_count > 0.0).then(|| d_tpot_sum / d_tpot_count),
     }
-}
-
-// ------------------------------------------------------------------ log parse
-
-fn parse_log_ts(line: &str) -> Option<(f64, &str)> {
-    // 2026-12-12T09:07:54.885019990Z rest
-    let z = line.find('Z')?;
-    let stamp = &line[..z];
-    let rest = line[z + 1..].trim_start();
-    let (date, frac) = stamp.split_once('.')?;
-    let naive = chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").ok()?;
-    let secs = naive.and_utc().timestamp() as f64;
-    let frac_val = format!("0.{}", frac).parse::<f64>().ok()?;
-    Some((secs + frac_val, rest))
-}
-
-pub fn format_epoch(ts: f64) -> String {
-    chrono::DateTime::from_timestamp(ts as i64, 0)
-        .map(|d| d.format("%Y-%m-%dT%H:%M:%S").to_string())
-        .unwrap_or_default()
-}
-
-static CACHE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-static DONE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-static ENDED_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-
-fn cache_re() -> &'static regex::Regex {
-    CACHE_RE.get_or_init(|| {
-        regex::Regex::new(r"info: prompt cache: (\d+) tokens, resumed at (\d+), kept \d+").unwrap()
-    })
-}
-
-fn done_re() -> &'static regex::Regex {
-    DONE_RE.get_or_init(|| {
-        regex::Regex::new(
-            r"\[tensorfold\] done (chatcmpl-\w+) prompt=(\d+) cached=(\d+) thinking=\w+ effort=\w+ tokens=(\d+) sha=\w+ finish=(\w+) rounds=(\d+) accepted=(\d+)/(\d+)",
-        )
-        .unwrap()
-    })
-}
-
-fn ended_re() -> &'static regex::Regex {
-    ENDED_RE.get_or_init(|| {
-        regex::Regex::new(
-            r"\[tensorfold\] ended (chatcmpl-\w+) reason=(\S+) prompt=(\d+) tokens=(\d+) after=([\d.]+)s",
-        )
-        .unwrap()
-    })
 }

@@ -37,7 +37,6 @@ async fn main() -> Result<()> {
 
     tokio::spawn(mon.clone().scraper_loop());
     tokio::spawn(mon.clone().prune_loop());
-    mon.clone().spawn_tailer();
 
     let addr = format!("{}:{}", cfg.bind, cfg.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;

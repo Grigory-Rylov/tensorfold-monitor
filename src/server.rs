@@ -1,6 +1,6 @@
 use crate::app::{Monitor, Snapshot};
 use axum::extract::{Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -18,17 +18,11 @@ struct HistoryQuery {
     step: Option<f64>,
 }
 
-#[derive(Deserialize)]
-struct RequestsQuery {
-    limit: Option<usize>,
-}
-
 pub fn router(mon: Shared) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/api/now", get(api_now))
         .route("/api/history", get(api_history))
-        .route("/api/requests", get(api_requests))
         .route("/api/stream", get(api_stream))
         .route("/metrics", get(own_metrics))
         .route("/health", get(health))
@@ -50,10 +44,7 @@ async fn api_now(State(mon): State<Shared>) -> impl IntoResponse {
     Json(mon.snapshot())
 }
 
-async fn api_history(
-    State(mon): State<Shared>,
-    Query(q): Query<HistoryQuery>,
-) -> Response {
+async fn api_history(State(mon): State<Shared>, Query(q): Query<HistoryQuery>) -> Response {
     let seconds = q.seconds.unwrap_or(600.0).clamp(1.0, 30.0 * 86400.0);
     let step = q.step.unwrap_or(5.0).max(0.5);
     match mon.store.history(seconds, step) {
@@ -61,18 +52,11 @@ async fn api_history(
             "seconds": seconds, "step": step, "points": points
         }))
         .into_response(),
-        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
-}
-
-async fn api_requests(
-    State(mon): State<Shared>,
-    Query(q): Query<RequestsQuery>,
-) -> Response {
-    let limit = q.limit.unwrap_or(50).clamp(1, 1000);
-    match mon.store.requests(limit) {
-        Ok(reqs) => Json(serde_json::json!({ "requests": reqs })).into_response(),
-        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -124,10 +108,10 @@ async fn own_metrics(State(mon): State<Shared>) -> Response {
         snap.derived.rounds_s,
     );
     push(
-        "Generated tokens per decode round.",
+        "Peak prefill rate over the window.",
         "gauge",
-        "tfmon_tokens_per_round",
-        snap.derived.tok_round,
+        "tfmon_prefill_tokens_per_second_peak",
+        snap.derived.prefill_peak,
     );
     push(
         "Speculative draft acceptance ratio.",
@@ -153,10 +137,11 @@ async fn own_metrics(State(mon): State<Shared>) -> Response {
         "tfmon_up",
         Some(if snap.error.is_some() { 0.0 } else { 1.0 }),
     );
-    for (pool, ratio) in &snap.kv {
+    for part in &snap.kv_parts {
         out.push_str(&format!(
-            "tfmon_kv_cache_usage_ratio{{pool=\"{pool}\"}} {}\n",
-            num(Some(*ratio))
+            "tfmon_kv_occupancy{{rank=\"{}\"}} {}\n",
+            part.part,
+            num(Some(part.occupancy))
         ));
     }
     (
@@ -171,8 +156,4 @@ fn num(v: Option<f64>) -> String {
         Some(x) if x.is_finite() => format!("{x}"),
         _ => "NaN".to_string(),
     }
-}
-
-fn error_response(code: StatusCode, msg: &str) -> Response {
-    (code, Json(serde_json::json!({ "error": msg }))).into_response()
 }

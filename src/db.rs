@@ -1,12 +1,13 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 pub const SAMPLE_COLUMNS: &[&str] = &[
     "ts", "live_decode", "live_prefill", "running", "waiting", "gen_total", "rounds_total",
     "decode_seconds_sum", "mtp_drafted", "mtp_accepted", "tpot_sum", "tpot_count", "ttft_p50",
-    "ttft_p95", "win_tps", "rounds_s", "tok_round", "acceptance", "tpot_mean", "kv_json",
-    "mem_active", "mem_peak", "pair_broken",
+    "ttft_p95", "win_tps", "rounds_s", "acceptance", "tpot_mean", "kv_json", "mem_active",
+    "mem_peak", "pair_broken",
 ];
 
 const SCHEMA: &str = r#"
@@ -16,16 +17,10 @@ CREATE TABLE IF NOT EXISTS samples (
     gen_total REAL, rounds_total REAL, decode_seconds_sum REAL,
     mtp_drafted REAL, mtp_accepted REAL, tpot_sum REAL, tpot_count REAL,
     ttft_p50 REAL, ttft_p95 REAL, win_tps REAL, rounds_s REAL,
-    tok_round REAL, acceptance REAL, tpot_mean REAL, kv_json TEXT,
+    acceptance REAL, tpot_mean REAL, kv_json TEXT,
     mem_active INTEGER, mem_peak INTEGER, pair_broken INTEGER
 );
 CREATE INDEX IF NOT EXISTS samples_ts ON samples(ts);
-CREATE TABLE IF NOT EXISTS requests (
-    ts REAL, id TEXT PRIMARY KEY, tokens INTEGER, rounds INTEGER,
-    accepted INTEGER, drafted INTEGER, dur REAL, tok_s REAL,
-    finish TEXT, interrupted INTEGER DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 "#;
 
 pub struct SampleRow {
@@ -45,7 +40,6 @@ pub struct SampleRow {
     pub ttft_p95: Option<f64>,
     pub win_tps: Option<f64>,
     pub rounds_s: Option<f64>,
-    pub tok_round: Option<f64>,
     pub acceptance: Option<f64>,
     pub tpot_mean: Option<f64>,
     pub kv_json: String,
@@ -55,34 +49,19 @@ pub struct SampleRow {
 }
 
 #[derive(serde::Serialize)]
-pub struct FinishedRequest {
-    pub ts: f64,
-    pub id: String,
-    pub tokens: i64,
-    pub rounds: Option<i64>,
-    pub accepted: Option<i64>,
-    pub drafted: Option<i64>,
-    pub dur: Option<f64>,
-    pub tok_s: Option<f64>,
-    pub finish: String,
-    pub interrupted: bool,
-}
-
-#[derive(serde::Serialize)]
 pub struct HistoryPoint {
     pub ts: f64,
     pub live_decode: Option<f64>,
     pub live_prefill: Option<f64>,
     pub win_tps: Option<f64>,
     pub rounds_s: Option<f64>,
-    pub tok_round: Option<f64>,
     pub acceptance: Option<f64>,
     pub tpot_mean: Option<f64>,
     pub ttft_p50: Option<f64>,
     pub ttft_p95: Option<f64>,
     pub running: Option<f64>,
     pub waiting: Option<f64>,
-    pub kv: std::collections::BTreeMap<String, f64>,
+    pub kv: BTreeMap<String, f64>,
     pub mem_active: Option<f64>,
 }
 
@@ -113,22 +92,7 @@ impl Store {
                 r.ts, r.live_decode, r.live_prefill, r.running, r.waiting, r.gen_total,
                 r.rounds_total, r.decode_seconds_sum, r.mtp_drafted, r.mtp_accepted,
                 r.tpot_sum, r.tpot_count, r.ttft_p50, r.ttft_p95, r.win_tps, r.rounds_s,
-                r.tok_round, r.acceptance, r.tpot_mean, r.kv_json, r.mem_active,
-                r.mem_peak, r.pair_broken
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn add_request(&self, q: &FinishedRequest) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT OR IGNORE INTO requests \
-             (ts,id,tokens,rounds,accepted,drafted,dur,tok_s,finish,interrupted) \
-             VALUES (?,?,?,?,?,?,?,?,?,?)",
-            params![
-                q.ts, q.id, q.tokens, q.rounds, q.accepted, q.drafted, q.dur, q.tok_s,
-                q.finish, q.interrupted as i64
+                r.acceptance, r.tpot_mean, r.kv_json, r.mem_active, r.mem_peak, r.pair_broken
             ],
         )?;
         Ok(())
@@ -140,7 +104,7 @@ impl Store {
         let bucket = step.max(seconds / 1500.0);
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT ts,live_decode,live_prefill,win_tps,rounds_s,tok_round,acceptance,tpot_mean,\
+            "SELECT ts,live_decode,live_prefill,win_tps,rounds_s,acceptance,tpot_mean,\
              ttft_p50,ttft_p95,running,waiting,kv_json,mem_active \
              FROM samples WHERE ts >= ? ORDER BY ts",
         )?;
@@ -157,13 +121,11 @@ impl Store {
                 row.get::<_, Option<f64>>(8)?,
                 row.get::<_, Option<f64>>(9)?,
                 row.get::<_, Option<f64>>(10)?,
-                row.get::<_, Option<f64>>(11)?,
-                row.get::<_, Option<String>>(12)?,
-                row.get::<_, Option<f64>>(13)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<f64>>(12)?,
             ))
         })?;
 
-        // bucket by int(ts / bucket), averaging numeric columns and KV per pool
         struct Acc {
             bucket: i64,
             count: usize,
@@ -171,7 +133,6 @@ impl Store {
             prefill: f64,
             win: f64,
             rounds: f64,
-            tok_round: f64,
             accept: f64,
             tpot: f64,
             p50: f64,
@@ -179,7 +140,7 @@ impl Store {
             running: f64,
             waiting: f64,
             mem: f64,
-            kv: std::collections::BTreeMap<String, (f64, usize)>,
+            kv: BTreeMap<String, (f64, usize)>,
         }
         let mut accs: Vec<Acc> = Vec::new();
         let mut cur: Option<Acc> = None;
@@ -190,7 +151,6 @@ impl Store {
                 prefill,
                 win,
                 rounds,
-                tok_round,
                 accept,
                 tpot,
                 p50,
@@ -212,7 +172,6 @@ impl Store {
                     prefill: 0.0,
                     win: 0.0,
                     rounds: 0.0,
-                    tok_round: 0.0,
                     accept: 0.0,
                     tpot: 0.0,
                     p50: 0.0,
@@ -220,7 +179,7 @@ impl Store {
                     running: 0.0,
                     waiting: 0.0,
                     mem: 0.0,
-                    kv: std::collections::BTreeMap::new(),
+                    kv: BTreeMap::new(),
                 });
             }
             let a = cur.as_mut().unwrap();
@@ -236,7 +195,6 @@ impl Store {
             add!(prefill, prefill);
             add!(win, win);
             add!(rounds, rounds);
-            add!(tok_round, tok_round);
             add!(accept, accept);
             add!(tpot, tpot);
             add!(p50, p50);
@@ -245,8 +203,7 @@ impl Store {
             add!(waiting, waiting);
             add!(mem, mem);
             if let Some(text) = kv_json {
-                if let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, f64>>(&text)
-                {
+                if let Ok(map) = serde_json::from_str::<BTreeMap<String, f64>>(&text) {
                     for (k, v) in map {
                         let e = a.kv.entry(k).or_insert((0.0, 0));
                         e.0 += v;
@@ -269,7 +226,6 @@ impl Store {
                     live_prefill: Some(a.prefill / n),
                     win_tps: Some(a.win / n),
                     rounds_s: Some(a.rounds / n),
-                    tok_round: Some(a.tok_round / n),
                     acceptance: Some(a.accept / n),
                     tpot_mean: Some(a.tpot / n),
                     ttft_p50: Some(a.p50 / n),
@@ -287,39 +243,12 @@ impl Store {
             .collect())
     }
 
-    pub fn requests(&self, limit: usize) -> Result<Vec<FinishedRequest>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT ts,id,tokens,rounds,accepted,drafted,dur,tok_s,finish,interrupted \
-             FROM requests ORDER BY ts DESC LIMIT ?",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok(FinishedRequest {
-                ts: row.get(0)?,
-                id: row.get(1)?,
-                tokens: row.get(2)?,
-                rounds: row.get(3)?,
-                accepted: row.get(4)?,
-                drafted: row.get(5)?,
-                dur: row.get(6)?,
-                tok_s: row.get(7)?,
-                finish: row.get(8)?,
-                interrupted: row.get::<_, i64>(9)? != 0,
-            })
-        })?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
-    }
-
-    pub fn prune(&self, samples_days: f64, requests_days: f64) -> Result<()> {
+    pub fn prune(&self, samples_days: f64) -> Result<()> {
         let now = crate::now_epoch();
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "DELETE FROM samples WHERE ts < ?",
             params![now - samples_days * 86400.0],
-        )?;
-        conn.execute(
-            "DELETE FROM requests WHERE ts < ?",
-            params![now - requests_days * 86400.0],
         )?;
         Ok(())
     }
