@@ -1,0 +1,5 @@
+generation_tokens_total=2541747
+decode_seconds_total=72359.0 -> mean 0.0285 s/token = 35.1 tok/s aggregate decode
+decode_rounds_total=944587 -> tokens/round=2.69
+mean TPOT=0.0237s (3208 reqs) -> 42.3 tok/s mean per-request decode
+MTP accepted/drafted=0.643
