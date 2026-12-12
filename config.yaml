@@ -1,0 +1,17 @@
+# tensorfold-monitor configuration
+#
+# tf_url               — base URL of the TensorFold server (HTTP API + Prometheus metrics)
+# poll_period_s        — scrape period in seconds (also the SSE push period)
+# window_s             — sliding window for counter-derived rates
+# db_path              — SQLite file for samples
+# samples_retention_days — how long to keep samples
+
+tf_url: http://192.168.1.213:8888
+poll_period_s: 1.0
+window_s: 10.0
+
+bind: 0.0.0.0
+port: 8899
+
+db_path: monitor.db
+samples_retention_days: 7
