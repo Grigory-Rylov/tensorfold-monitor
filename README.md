@@ -14,6 +14,7 @@ and pairs the container log over SSH to get per-request numbers.
 |---|---|
 | `decode · now` | `live.decode_tokens_per_second` from `GET /` |
 | `decode · 10 s` | Δ`generation_tokens_total` / Δt over `window_s` |
+| `prefill · 10 s peak` | peak of `live.prefill_tokens_per_second` over `window_s` |
 | `running / waiting` | `requests_running`, `requests_waiting` |
 | `tokens / round` | Δ`generation_tokens_total` / Δ`decode_rounds_total` |
 | `accepted drafts` | Δ`mtp_accepted_total` / Δ`mtp_drafted_total` |
@@ -21,7 +22,7 @@ and pairs the container log over SSH to get per-request numbers.
 | `GPU memory` | `memory.active`, `memory.peak` |
 | `rank pair` | `pair_broken`, `pair_stalled` |
 
-Charts: decode rate, rounds/s and tokens/round, accepted drafts, TTFT p50/p95
+Charts: decode rate, prefill rate, rounds/s and tokens/round, accepted drafts, TTFT p50/p95
 (histogram interpolation), running/waiting, KV per TP rank. Range switch 5 min / 1 h.
 The table lists finished requests with per-request tok/s, rounds, acceptance and
 finish reason, parsed from `docker logs -t`.
@@ -48,7 +49,7 @@ The `info:` lines go to stderr and `done` to stdout, so both streams are merged.
 tf_url: http://<llm-host>:8888      # LLM service base URL — all gauges and counters come from here over HTTP
 poll_period_s: 1.0                  # scrape period, seconds
 window_s: 10.0                      # window for counter-derived rates
-ssh_host: user@<llm-host>           # host of the container, used ONLY to read its log for per-request tok/s
+ssh_host: user@<llm-host>           # optional: host of the container, used ONLY for per-request tok/s
 container: <container-name>         # container name on that host
 log_tail: true                      # false: HTTP only, the requests table stays empty
 bind: 0.0.0.0
@@ -57,6 +58,9 @@ db_path: monitor.db
 samples_retention_days: 7
 requests_retention_days: 30
 ```
+
+Without `ssh_host` (or with `log_tail: false`) the monitor runs HTTP-only: every
+card and chart still updates, the requests table shows what was stored earlier.
 
 `ssh_host` is not a second data source for metrics. TensorFold exposes no
 per-request API, so the only way to get tok/s, rounds and acceptance for an

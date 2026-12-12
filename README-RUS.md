@@ -14,6 +14,7 @@ English version: [README.md](README.md).
 | Поле в интерфейсе | Что это |
 |---|---|
 | `decode · now` — decode tok/s, сейчас | `live.decode_tokens_per_second` из `GET /`: скорость декода прямо сейчас по всем незавершённым запросам, как её считает сам сервер |
+| `prefill · 10 s peak` — prefill tok/s, пик за 10 с | пик `live.prefill_tokens_per_second` за окно. Гейдж ненулевой только пока идёт prompt pass, поэтому одиночный скрейп чаще всего даёт 0; пик показывает, был ли prefill в окне |
 | `decode · 10 s` — decode tok/s, за 10 с | Δ`generation_tokens_total` / Δt за `window_s`: сгенерированные токены за последние 10 с, делённые на 10 с. Счётчики TensorFold растут только по завершённым запросам, поэтому значение прыгает в моменты завершения |
 | `running / waiting` — в работе / в очереди | `requests_running` — запросы в prefill или декоде; `requests_waiting` — стоят в очереди за свободным слотом (batch = 4) |
 | `tokens / round` — токенов за раунд | Δ`generation_tokens_total` / Δ`decode_rounds_total`: сколько токенов в среднем выходит за один раунд спекулятивного декода |
@@ -22,7 +23,7 @@ English version: [README.md](README.md).
 | `GPU memory` — память GPU | `memory.active` сейчас и `memory.peak` с момента старта или последнего `/health?reset_peak=1`. Это **одно число на весь движок**, а не по GPU: TensorFold отдаёт только `device_memory_bytes`/`device_memory_peak_bytes` |
 | `rank pair` — пара рангов | `pair_broken`, `pair_stalled`: здоровье связки двух рангов TP2 |
 
-Графики: скорость декода (сейчас / за 10 с), раунды/с и токены за раунд, доля
+Графики: скорость декода (сейчас / за 10 с), скорость prefill, раунды/с и токены за раунд, доля
 принятых черновых, TTFT p50/p95 (интерполяция по гистограмме), запросы
 в работе/очереди, KV по рангам TP. Переключатель окна 5 мин / 1 ч. Таблица —
 завершённые запросы: время финиша, id, токены, раунды, доля принятых черновых,
@@ -52,7 +53,7 @@ English version: [README.md](README.md).
 tf_url: http://<llm-host>:8888      # адрес LLM-сервиса — все гейджи и счётчики идут отсюда по HTTP
 poll_period_s: 1.0                  # период опроса, секунды
 window_s: 10.0                      # окно для скоростей по счётчикам
-ssh_host: user@<llm-host>           # хост контейнера; нужен ТОЛЬКО для чтения лога, чтобы получить tok/s по запросу
+ssh_host: user@<llm-host>           # необязательно: хост контейнера, ТОЛЬКО для tok/s по запросу
 container: <container-name>         # имя контейнера на этом хосте
 log_tail: true                      # false — только HTTP, таблица запросов останется пустой
 bind: 0.0.0.0
@@ -61,6 +62,10 @@ db_path: monitor.db
 samples_retention_days: 7
 requests_retention_days: 30
 ```
+
+Без `ssh_host` (или с `log_tail: false`) монитор работает в режиме HTTP-only:
+все карточки и графики обновляются, таблица запросов показывает то, что уже
+сохранено в базе.
 
 `ssh_host` — не второй источник метрик. У TensorFold нет API с per-request
 данными, поэтому tok/s, раунды и acceptance отдельного запроса получаются только
