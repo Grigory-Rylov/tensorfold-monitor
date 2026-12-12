@@ -13,7 +13,6 @@ HTTP, nothing else.
 | Card / chart | Source |
 |---|---|
 | `decode · now` | `live.decode_tokens_per_second` from `GET /` |
-| `decode · 10 s` | Δ`generation_tokens_total` / Δt over `window_s` |
 | `running / waiting` | `requests_running`, `requests_waiting` |
 | `prefill · 10 s peak` | peak of `live.prefill_tokens_per_second` over `window_s` |
 | `accepted drafts` | Δ`mtp_accepted_total` / Δ`mtp_drafted_total` |
@@ -22,14 +21,6 @@ HTTP, nothing else.
 
 Charts: decode rate, prefill rate, rounds/s, accepted drafts, TTFT p50/p95
 (histogram interpolation), running/waiting, KV per TP rank. Range switch 5 min / 1 h.
-
-### Why two decode rates
-
-TensorFold's counters (`generation_tokens_total`, `decode_rounds_total`) only
-count **finished** requests: during a long stream they do not move, so a
-counter-derived rate reads 0 while a request is running and spikes when it ends.
-The live gauge is the honest "now" number; the window rate is the throughput of
-completed work. Both are shown, side by side.
 
 ## Config (`config.yaml`)
 

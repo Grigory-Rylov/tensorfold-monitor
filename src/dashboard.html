@@ -104,8 +104,6 @@ function cards(s){
   const items=[
     {k:'decode · now',v:fmt(live.decode_tps),
      tip:'live.decode_tokens_per_second from GET /: total decode rate across all active streams right now, as the server computes it'},
-    {k:'decode · 10 s',v:fmt(d.win_tps),c:tone(d.win_tps,40,15),
-     tip:'generated tokens over the last 10 s divided by 10 s. TensorFold counts tokens only for finished requests, so this jumps when requests complete'},
     {k:'running / waiting',v:`${fmt(s.running,0)}<small> / ${fmt(s.waiting,0)}</small>`,c:(s.waiting>0?'amber':'mint'),
      tip:'requests_running: requests in prefill or decode; requests_waiting: queued for a free lane'},
     {k:'prefill · 10 s peak',v:fmt(d.prefill_peak,0)+'<small> tok/s</small>',
@@ -126,8 +124,8 @@ function cards(s){
 }
 
 const CHARTS=[
- {id:'decode',title:'decode rate, tok/s',tip:'live.decode_tokens_per_second (now) versus counter delta over the window (10 s)',
-  keys:[['live_decode','var(--cyan)','now'],['win_tps','var(--mint)','10 s']]},
+ {id:'decode',title:'decode rate, tok/s',tip:'live.decode_tokens_per_second: total decode rate across all active streams, as the server computes it',
+  keys:[['live_decode','var(--cyan)','decode']]},
  {id:'prefill',title:'prefill rate, tok/s',tip:'live.prefill_tokens_per_second: prompt-pass throughput. It is a burst gauge — non-zero only while a prompt pass runs — so 0 means no prefill in that second',
   keys:[['live_prefill','var(--amber)','prefill']]},
  {id:'rounds',title:'rounds/s',tip:'decode rounds per second over the window',
