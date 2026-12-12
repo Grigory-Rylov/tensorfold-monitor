@@ -1,7 +1,6 @@
 # tensorfold-monitor
 
-Decode-speed monitoring for [TensorFold](https://github.com/) serving
-`DeepSeek-V4.1-Flash-1017` (EXL3, TP2) on `192.168.1.213:8888`.
+Decode-speed monitoring for TensorFold serving an EXL3 model over TP2.
 
 TensorFold exposes no per-stream API and no web UI. The monitor therefore reads
 what exists — Prometheus metrics (`GET /metrics`) and the status JSON (`GET /`) —
@@ -10,8 +9,6 @@ and pairs the container log over SSH to get per-request numbers.
 Русская версия: [README-RUS.md](README-RUS.md).
 
 ## What it shows
-
-The interface is English; every card and chart explains itself on hover.
 
 | Card / chart | Source |
 |---|---|
@@ -48,11 +45,11 @@ The `info:` lines go to stderr and `done` to stdout, so both streams are merged.
 ## Config (`config.yaml`)
 
 ```yaml
-tf_url: http://192.168.1.213:8888   # LLM service base URL — all gauges and counters come from here over HTTP
+tf_url: http://<llm-host>:8888      # LLM service base URL — all gauges and counters come from here over HTTP
 poll_period_s: 1.0                  # scrape period, seconds
 window_s: 10.0                      # window for counter-derived rates
-ssh_host: g@192.168.1.213           # host of the container, used ONLY to read its log for per-request tok/s
-container: dsv41-1017-exl3-tf       # container name on that host
+ssh_host: user@<llm-host>           # host of the container, used ONLY to read its log for per-request tok/s
+container: <container-name>         # container name on that host
 log_tail: true                      # false: HTTP only, the requests table stays empty
 bind: 0.0.0.0
 port: 8899
@@ -119,3 +116,6 @@ SPEC.md            measurements and design notes
 ```
 
 `SPEC.md` and `samples/` are the measurements this implementation is built on.
+`samples/` and `SPEC.md` also carry the host names, ports and container name of
+the deployment they were taken from; the service itself reads none of that — it
+takes every address from `config.yaml`.
