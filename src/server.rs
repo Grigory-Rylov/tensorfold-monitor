@@ -114,6 +114,24 @@ async fn own_metrics(State(mon): State<Shared>) -> Response {
         snap.derived.prefill_peak,
     );
     push(
+        "Prompt tokens computed per second over the window (counter delta).",
+        "gauge",
+        "tfmon_prefill_tokens_per_second_window",
+        snap.derived.prefill_tps,
+    );
+    push(
+        "Share of prompt tokens served from the prompt cache.",
+        "gauge",
+        "tfmon_prompt_cache_hit_ratio",
+        snap.derived.cache_hit,
+    );
+    push(
+        "Prefill throughput during actual prefill compute (computed prompt tokens / prefill seconds).",
+        "gauge",
+        "tfmon_prefill_tokens_per_second_effective",
+        snap.derived.prefill_eff,
+    );
+    push(
         "Speculative draft acceptance ratio.",
         "gauge",
         "tfmon_mtp_acceptance",

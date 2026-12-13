@@ -23,6 +23,9 @@ pub struct Counters {
     pub accepted: f64,
     pub tpot_sum: f64,
     pub tpot_count: f64,
+    pub prompt_total: f64,
+    pub cached_total: f64,
+    pub prefill_s_sum: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -31,6 +34,15 @@ pub struct Derived {
     pub prefill_peak: Option<f64>,
     /// Seconds since the prefill gauge last read non-zero (None if never seen).
     pub prefill_last_s: Option<f64>,
+    /// Prompt tokens actually computed (prompt_total − cached_total) per second
+    /// over the window. This is the only prefill signal that does not depend on
+    /// catching a sub-second burst with a 1-5 s scrape.
+    pub prefill_tps: Option<f64>,
+    /// Share of prompt tokens served from the prompt cache.
+    pub cache_hit: Option<f64>,
+    /// Prefill throughput during actual prefill compute: computed prompt tokens
+    /// divided by the prefill seconds spent on them (not wall time).
+    pub prefill_eff: Option<f64>,
     pub rounds_s: Option<f64>,
     pub acceptance: Option<f64>,
     pub tpot_mean: Option<f64>,
@@ -242,6 +254,11 @@ impl Monitor {
                 "tensorfold:request_time_per_output_token_seconds_count",
             )
             .unwrap_or(0.0),
+            prompt_total: prom::metric(&metrics, "tensorfold:prompt_tokens_total").unwrap_or(0.0),
+            cached_total: prom::metric(&metrics, "tensorfold:prompt_tokens_cached_total")
+                .unwrap_or(0.0),
+            prefill_s_sum: prom::metric(&metrics, "tensorfold:request_prefill_seconds_sum")
+                .unwrap_or(0.0),
         };
 
         let buckets = prom::ttft_buckets(&metrics);
@@ -319,6 +336,12 @@ impl Monitor {
             mem_active: num(&memory_json, "active").map(|v| v as i64),
             mem_peak: num(&memory_json, "peak").map(|v| v as i64),
             pair_broken: pair_broken as i64,
+            prompt_total: counters.prompt_total,
+            cached_total: counters.cached_total,
+            prefill_seconds_sum: counters.prefill_s_sum,
+            prefill_tps: derived.prefill_tps,
+            cache_hit: derived.cache_hit,
+            prefill_eff: derived.prefill_eff,
         };
         if let Err(e) = self.store.add_sample(&row) {
             eprintln!("db sample: {e}");
@@ -441,10 +464,19 @@ fn derive(window: &VecDeque<(f64, Counters)>, ts: f64, window_s: f64) -> Derived
     let d_accepted = now.accepted - prev.accepted;
     let d_tpot_sum = now.tpot_sum - prev.tpot_sum;
     let d_tpot_count = now.tpot_count - prev.tpot_count;
+    let d_prompt = now.prompt_total - prev.prompt_total;
+    let d_cached = now.cached_total - prev.cached_total;
+    let d_prefill_s = now.prefill_s_sum - prev.prefill_s_sum;
     Derived {
         win_tps: (d_gen >= 0.0).then(|| d_gen / dt),
         prefill_peak: None,
         prefill_last_s: None,
+        // Prompt tokens actually computed in the window, per second of wall
+        // time. Unlike the live gauge this cannot be missed by the scrape.
+        prefill_tps: (d_prompt >= 0.0 && d_cached >= 0.0).then(|| ((d_prompt - d_cached).max(0.0)) / dt),
+        cache_hit: (d_prompt > 0.0).then(|| (d_cached / d_prompt).clamp(0.0, 1.0)),
+        prefill_eff: (d_prefill_s > 0.0)
+            .then(|| ((d_prompt - d_cached).max(0.0)) / d_prefill_s),
         rounds_s: (d_rounds >= 0.0).then(|| d_rounds / dt),
         acceptance: (d_drafted > 0.0).then(|| d_accepted / d_drafted),
         tpot_mean: (d_tpot_count > 0.0).then(|| d_tpot_sum / d_tpot_count),

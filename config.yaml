@@ -7,6 +7,9 @@
 # samples_retention_days — how long to keep samples
 
 tf_url: http://192.168.1.213:8888
+# 1 s scraping: the prefill burst gauge (live.prefill_tokens_per_second) is
+# non-zero only for a fraction of a second, so a 5 s poll missed almost all of
+# them. /metrics is ~40 KB and answers in ~11 ms, so 1 Hz is safe.
 poll_period_s: 1.0
 window_s: 10.0
 
