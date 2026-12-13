@@ -132,6 +132,12 @@ async fn own_metrics(State(mon): State<Shared>) -> Response {
         snap.derived.prefill_eff,
     );
     push(
+        "Share of wall time spent inside prompt passes.",
+        "gauge",
+        "tfmon_prefill_time_share",
+        snap.derived.prefill_share,
+    );
+    push(
         "Speculative draft acceptance ratio.",
         "gauge",
         "tfmon_mtp_acceptance",

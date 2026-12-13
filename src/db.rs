@@ -8,7 +8,7 @@ pub const SAMPLE_COLUMNS: &[&str] = &[
     "decode_seconds_sum", "mtp_drafted", "mtp_accepted", "tpot_sum", "tpot_count", "ttft_p50",
     "ttft_p95", "win_tps", "rounds_s", "acceptance", "tpot_mean", "kv_json", "mem_active",
     "mem_peak", "pair_broken", "prompt_total", "cached_total", "prefill_seconds_sum",
-    "prefill_tps", "cache_hit", "prefill_eff",
+    "prefill_tps", "cache_hit", "prefill_eff", "prefill_share",
 ];
 
 const SCHEMA: &str = r#"
@@ -32,6 +32,7 @@ const ADDED_COLUMNS: &[(&str, &str)] = &[
     ("prefill_tps", "REAL"),
     ("cache_hit", "REAL"),
     ("prefill_eff", "REAL"),
+    ("prefill_share", "REAL"),
 ];
 
 pub struct SampleRow {
@@ -63,6 +64,7 @@ pub struct SampleRow {
     pub prefill_tps: Option<f64>,
     pub cache_hit: Option<f64>,
     pub prefill_eff: Option<f64>,
+    pub prefill_share: Option<f64>,
 }
 
 #[derive(serde::Serialize)]
@@ -83,6 +85,7 @@ pub struct HistoryPoint {
     pub prefill_tps: Option<f64>,
     pub cache_hit: Option<f64>,
     pub prefill_eff: Option<f64>,
+    pub prefill_share: Option<f64>,
 }
 
 pub struct Store {
@@ -121,7 +124,7 @@ impl Store {
                 r.tpot_sum, r.tpot_count, r.ttft_p50, r.ttft_p95, r.win_tps, r.rounds_s,
                 r.acceptance, r.tpot_mean, r.kv_json, r.mem_active, r.mem_peak, r.pair_broken,
                 r.prompt_total, r.cached_total, r.prefill_seconds_sum, r.prefill_tps, r.cache_hit,
-                r.prefill_eff
+                r.prefill_eff, r.prefill_share
             ],
         )?;
         Ok(())
@@ -137,7 +140,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT ts,live_decode,live_prefill,win_tps,rounds_s,acceptance,tpot_mean,\
-             ttft_p50,ttft_p95,running,waiting,kv_json,mem_active,prefill_tps,cache_hit,prefill_eff \
+             ttft_p50,ttft_p95,running,waiting,kv_json,mem_active,prefill_tps,cache_hit,prefill_eff,prefill_share \
              FROM samples WHERE ts >= ? ORDER BY ts",
         )?;
         let rows = stmt.query_map(params![start], |row| {
@@ -158,6 +161,7 @@ impl Store {
                 row.get::<_, Option<f64>>(13)?,
                 row.get::<_, Option<f64>>(14)?,
                 row.get::<_, Option<f64>>(15)?,
+                row.get::<_, Option<f64>>(16)?,
             ))
         })?;
 
@@ -168,6 +172,7 @@ impl Store {
             prefill_max: f64,
             prefill_tps_max: f64,
             prefill_eff_max: f64,
+            prefill_share_max: f64,
             win: f64,
             rounds: f64,
             accept: f64,
@@ -201,6 +206,7 @@ impl Store {
                 prefill_tps,
                 cache_hit,
                 prefill_eff,
+                prefill_share,
             ) = row?;
             let b = (ts / bucket).floor() as i64;
             if cur.as_ref().map(|a| a.bucket) != Some(b) {
@@ -214,6 +220,7 @@ impl Store {
                     prefill_max: 0.0,
                     prefill_tps_max: 0.0,
                     prefill_eff_max: 0.0,
+                    prefill_share_max: 0.0,
                     win: 0.0,
                     rounds: 0.0,
                     accept: 0.0,
@@ -259,6 +266,7 @@ impl Store {
             max!(prefill_max, prefill);
             max!(prefill_tps_max, prefill_tps);
             max!(prefill_eff_max, prefill_eff);
+            max!(prefill_share_max, prefill_share);
             if let Some(v) = cache_hit {
                 a.cache_hit += v;
                 a.cache_n += 1;
@@ -302,6 +310,7 @@ impl Store {
                     prefill_tps: Some(a.prefill_tps_max),
                     cache_hit: (a.cache_n > 0).then(|| a.cache_hit / a.cache_n as f64),
                     prefill_eff: (a.prefill_eff_max > 0.0).then_some(a.prefill_eff_max),
+                    prefill_share: (a.prefill_share_max > 0.0).then_some(a.prefill_share_max),
                 }
             })
             .collect())

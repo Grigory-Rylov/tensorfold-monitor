@@ -43,6 +43,9 @@ pub struct Derived {
     /// Prefill throughput during actual prefill compute: computed prompt tokens
     /// divided by the prefill seconds spent on them (not wall time).
     pub prefill_eff: Option<f64>,
+    /// Share of wall time spent inside prompt passes (0..1) — the honest
+    /// answer to "how much prefill is happening", independent of burst credit.
+    pub prefill_share: Option<f64>,
     pub rounds_s: Option<f64>,
     pub acceptance: Option<f64>,
     pub tpot_mean: Option<f64>,
@@ -342,6 +345,7 @@ impl Monitor {
             prefill_tps: derived.prefill_tps,
             cache_hit: derived.cache_hit,
             prefill_eff: derived.prefill_eff,
+            prefill_share: derived.prefill_share,
         };
         if let Err(e) = self.store.add_sample(&row) {
             eprintln!("db sample: {e}");
@@ -471,12 +475,23 @@ fn derive(window: &VecDeque<(f64, Counters)>, ts: f64, window_s: f64) -> Derived
         win_tps: (d_gen >= 0.0).then(|| d_gen / dt),
         prefill_peak: None,
         prefill_last_s: None,
-        // Prompt tokens actually computed in the window, per second of wall
-        // time. Unlike the live gauge this cannot be missed by the scrape.
-        prefill_tps: (d_prompt >= 0.0 && d_cached >= 0.0).then(|| ((d_prompt - d_cached).max(0.0)) / dt),
+        // Prompt counters are credited when a request FINISHES, so a delta can
+        // land in one scrape while representing minutes of GPU work. Dividing
+        // that delta by wall time invents absurd rates (226k tokens credited in
+        // one 10 s window -> 21k tok/s). Only report the wall-time rate when the
+        // prefill time actually fits inside the window.
+        prefill_tps: (d_prompt >= 0.0
+            && d_cached >= 0.0
+            && d_prefill_s > 0.0
+            && d_prefill_s <= dt * 1.05)
+        .then(|| ((d_prompt - d_cached).max(0.0)) / dt),
         cache_hit: (d_prompt > 0.0).then(|| (d_cached / d_prompt).clamp(0.0, 1.0)),
         prefill_eff: (d_prefill_s > 0.0)
             .then(|| ((d_prompt - d_cached).max(0.0)) / d_prefill_s),
+        // Same guard: a burst credit can represent more prefill seconds than the
+        // window has wall seconds, so the share is only valid when it fits.
+        prefill_share: (d_prefill_s >= 0.0 && d_prefill_s <= dt * 1.05)
+            .then(|| (d_prefill_s / dt).clamp(0.0, 1.0)),
         rounds_s: (d_rounds >= 0.0).then(|| d_rounds / dt),
         acceptance: (d_drafted > 0.0).then(|| d_accepted / d_drafted),
         tpot_mean: (d_tpot_count > 0.0).then(|| d_tpot_sum / d_tpot_count),
